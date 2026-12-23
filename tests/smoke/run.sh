@@ -45,17 +45,20 @@ check() { # name status stderr-regex command...
     fi
 }
 
+# The checkout isn't owned by root, so scripts need --allow-unsafe-script.
 moones() { ${exec_prefix[@]+"${exec_prefix[@]}"} "$bin" "$@"; }
+moones_script() { moones --allow-unsafe-script "$@"; }
 
-check "no arguments" 1 '^argc != 2: 1$' moones
-check "missing script" 1 'luaL_loadfilex\(state, filename, "t"\) failed' moones "$out/does-not-exist.lua"
-check "dat/example.lua" 1 "$es_re" moones "$root/dat/example.lua"
+check "no arguments" 1 '^usage: .* \[--allow-unsafe-script\] SCRIPT$' moones
+check "missing script" 1 'open\(.*does-not-exist\.lua\) failed' moones_script "$out/does-not-exist.lua"
+check "script not owned by root" 1 'must be owned by root' moones "$root/dat/example.lua"
+check "dat/example.lua" 1 "$es_re" moones_script "$root/dat/example.lua"
 
 for case in "$here"/cases/*.lua; do
     status=$(sed -nE 's/^-- expect-status: *//p' "$case" | head -n 1)
     re=$(sed -nE 's/^-- expect-stderr: *//p' "$case" | head -n 1)
     [[ $re == "@es-client" ]] && re=$es_re
-    check "cases/$(basename "$case")" "${status:-1}" "$re" moones "$case"
+    check "cases/$(basename "$case")" "${status:-1}" "$re" moones_script "$case"
 done
 
 if [[ -n $luajit ]]; then

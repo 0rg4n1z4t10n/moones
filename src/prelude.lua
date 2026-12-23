@@ -658,7 +658,7 @@ local moones = make({
             moones_values[key] = value
             return
         end
-        error("attempt to set key '" .. tostring(key) .. "' (`_G.moones` is read-only; it takes events, handler, fallback, mute_self and single_client)", 2)
+        error("attempt to set key '" .. tostring(key) .. "' (`_G.moones` is read-only)", 2)
     end,
     __tostring = function () return "moones" end,
 }, {})

@@ -97,7 +97,7 @@ layout-test: $(TMP_DIR)/cdef.i $(TMP_DIR)/schema.lua $(LIB_DIR)/$(LUAJIT_DYLIB) 
 	tests/layout/run.sh '$(LUAJIT)' '$(TMP_DIR)/schema.lua' '$(TMP_DIR)/cdef.i' '$(CC)' '$(SDK_PATH)' '$(MACOSX_DEPLOYMENT_TARGET)' $(ARCHES)
 .PHONY: layout-test
 
-test: layout-test smoke-test
+test: layout-test unit-test smoke-test
 .PHONY: test
 
 clean:
@@ -189,6 +189,17 @@ $(TMP_DIR)/prelude.lua: $(TMP_DIR)/schema.lua $(SRC_DIR)/prelude.lua | $(TMP_DIR
 
 $(TMP_DIR)/prelude.luac: $(TMP_DIR)/prelude.lua $(LUAJIT) | $(TMP_DIR)
 	'$(LUAJIT)' -b '$<' '$@'
+
+# Unit tests of the Lua bindings against synthetic es_message_t values: no
+# Endpoint Security entitlement, root or signature needed. tests/harness.c
+# stands in for the libEndpointSecurity functions the prelude calls, so it
+# doesn't link the framework. MOONES_EXEC picks a slice, e.g. "arch -x86_64".
+$(TMP_DIR)/moones-test: tests/harness.c $(SRC_DIR)/lua.h $(SRC_DIR)/lua.c $(TMP_DIR)/cdef.h $(TMP_DIR)/prelude.h $(LIB_DIR)/$(LUAJIT_DYLIB) $(INC_DIR)/lualib.h $(INC_DIR)/luajit.h $(INC_DIR)/luaconf.h $(INC_DIR)/lua.h $(INC_DIR)/lauxlib.h | $(TMP_DIR)
+	'$(CC)' -I'$(INC_DIR)' -I'$(TMP_DIR)' -L'$(LIB_DIR)' -O'1' -g -W'all' -W'error' -W'extra' -W'pedantic' $(patsubst %,-arch '%',$(ARCHES)) -isysroot '$(SDK_PATH)' -l'luajit-5.1.2' -mmacosx-version-min='$(MACOSX_DEPLOYMENT_TARGET)' -Wl,-rpath,'$(abspath $(LIB_DIR))' $(EXTRA_CFLAGS) -o'$@' $(patsubst %,'%',$(subst ','"'"',$(filter %.c,$^)))
+
+unit-test: $(TMP_DIR)/moones-test
+	$(MOONES_EXEC) '$(TMP_DIR)/moones-test' tests/unit
+.PHONY: unit-test
 
 $(TMP_DIR)/prelude.h: $(TMP_DIR)/prelude.luac
 	xxd -i -n 'prelude_luac' -u '$^' | sed -E -e 's/ 0X/ 0x/g' -e 's/([0-9A-F])$$/\1,/g' -e 's/^unsigned char /const char /g' -e '/^unsigned int /d' > '$@'

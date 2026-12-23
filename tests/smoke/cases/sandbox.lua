@@ -18,7 +18,9 @@ assert(type(os.time()) == "number")
 assert(string.format("%d", 7) == "7")
 
 function moones.events ()
-    return {}
+    return {
+        ES_EVENT_TYPE_NOTIFY_EXEC,
+    }
 end
 
 function moones.handler (message)
