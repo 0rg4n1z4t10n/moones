@@ -28,7 +28,7 @@ LUAJIT_DYLIB  := libluajit-5.1.2.dylib
 # The pinned LuaJIT is configured for its final place under dep/, so that
 # `luajit -b` finds its jit.* modules there.
 LUAJIT_BUILD_PREFIX := $(abspath $(DEP_DIR)/luajit)
-LUAJIT_MAKE_ARGS = MACOSX_DEPLOYMENT_TARGET='$(MACOSX_DEPLOYMENT_TARGET)' CC='$(CC)' HOST_CC='$(CC)' TARGET_FLAGS='-arch $* -isysroot $(SDK_PATH) -mmacosx-version-min=$(MACOSX_DEPLOYMENT_TARGET)' PREFIX='$(LUAJIT_BUILD_PREFIX)'
+LUAJIT_MAKE_ARGS = MACOSX_DEPLOYMENT_TARGET='$(MACOSX_DEPLOYMENT_TARGET)' CC='$(CC)' HOST_CC='$(CC) -isysroot $(SDK_PATH)' TARGET_FLAGS='-arch $* -isysroot $(SDK_PATH) -mmacosx-version-min=$(MACOSX_DEPLOYMENT_TARGET)' PREFIX='$(LUAJIT_BUILD_PREFIX)'
 
 # make's built-in default for CC is "cc", which would hide the ?= below.
 ifeq ($(origin CC),default)
