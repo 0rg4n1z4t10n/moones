@@ -8,10 +8,14 @@ on:
 permissions:
   contents: read
 
+# GitHub's arm64 macOS pool is often short of capacity, so the universal build
+# runs on an Intel runner (cross-compiling the arm64 slices) and the arm64 job
+# only tests.
+
 jobs:
   build:
-    name: Build and test (arm64 + x86_64 under Rosetta)
-    runs-on: macos-15
+    name: Build universal, test on Intel
+    runs-on: macos-15-intel
     env:
       MAKE_VARS: LUAJIT_PREFIX=dep/luajit SIGNING_IDENTITY=-
     outputs:
@@ -39,7 +43,7 @@ jobs:
 
       - name: Check architectures
         run: |
-          for f in out/MoonES.app/Contents/MacOS/MoonES out/MoonES.app/Contents/Frameworks/libluajit-5.1.2.dylib; do
+          for f in out/MoonES.app/Contents/MacOS/MoonES out/MoonES.app/Contents/Frameworks/libluajit-5.1.2.dylib dep/luajit/bin/luajit; do
             archs=$(lipo -archs "$f")
             echo "$f: $archs"
             [[ " $archs " == *" arm64 "* && " $archs " == *" x86_64 "* ]]
@@ -48,32 +52,16 @@ jobs:
           codesign -dvv out/MoonES.app
           plutil -p out/MoonES.app/Contents/Info.plist
 
-      - name: Struct layout and enum values, C vs LuaJIT FFI
+      - name: Struct layout and enum values, C vs LuaJIT FFI (x86_64)
         run: make $MAKE_VARS layout-test
 
-      - name: Unit tests of the Lua bindings (arm64)
+      - name: Unit tests of the Lua bindings (x86_64)
         run: make $MAKE_VARS unit-test
 
-      - name: Unit tests of the Lua bindings (x86_64 under Rosetta)
-        run: |
-          if arch -x86_64 /usr/bin/true 2>/dev/null; then
-            make $MAKE_VARS MOONES_EXEC='arch -x86_64' unit-test
-          else
-            echo "::warning::Rosetta is not installed on this runner; x86_64 is tested on the Intel job only"
-          fi
-
-      - name: Smoke tests (arm64)
+      - name: Smoke tests (x86_64)
         run: tests/smoke/run.sh out/MoonES.app/Contents/MacOS/MoonES dep/luajit/bin/luajit
 
-      - name: Smoke tests (x86_64 under Rosetta)
-        run: |
-          if arch -x86_64 /usr/bin/true 2>/dev/null; then
-            MOONES_EXEC='arch -x86_64' tests/smoke/run.sh out/MoonES.app/Contents/MacOS/MoonES
-          else
-            echo "::warning::Rosetta is not installed on this runner; x86_64 is tested on the Intel job only"
-          fi
-
-      - name: Smoke tests as root
+      - name: Smoke tests as root (x86_64)
         run: sudo tests/smoke/run.sh out/MoonES.app/Contents/MacOS/MoonES
 
       - name: Install the PKG and test the installed app
@@ -98,38 +86,50 @@ jobs:
           path: dist/
           if-no-files-found: error
 
-  test-intel:
-    name: Test on Intel
+  test-arm64:
+    name: Test on Apple silicon
     needs: build
-    runs-on: macos-15-intel
+    runs-on: macos-15
+    env:
+      MAKE_VARS: LUAJIT_PREFIX=dep/luajit SIGNING_IDENTITY=-
     steps:
       - uses: actions/checkout@v4
-
-      - name: Select the newest Xcode
-        run: |
-          xcode=$(ls -d /Applications/Xcode_*.app | grep -Ev 'beta|Release_Candidate|_RC' | sort -V | tail -n 1)
-          sudo xcode-select -s "$xcode"
-          xcodebuild -version
-
-      - name: Layout and unit tests built natively on Intel
-        run: make LUAJIT_PREFIX=dep/luajit SIGNING_IDENTITY=- LUAJIT_ARCHES=x86_64 layout-test unit-test
 
       - uses: actions/download-artifact@v4
         with:
           name: moones-${{ needs.build.outputs.version }}
           path: dist
 
+      - name: Select the newest Xcode
+        run: |
+          xcode=$(ls -d /Applications/Xcode_*.app | grep -Ev 'beta|Release_Candidate|_RC' | sort -V | tail -n 1)
+          sudo xcode-select -s "$xcode"
+          sw_vers
+          xcodebuild -version
+
       - name: Install the PKG and test the installed app
         run: |
-          sw_vers
           sudo installer -pkg "dist/MoonES-${{ needs.build.outputs.version }}-unsigned.pkg" -target /
-          lipo -archs /Applications/MoonES.app/Contents/MacOS/MoonES
-          tests/smoke/run.sh /Applications/MoonES.app/Contents/MacOS/MoonES
-          sudo tests/smoke/run.sh /Applications/MoonES.app/Contents/MacOS/MoonES
+          bin=/Applications/MoonES.app/Contents/MacOS/MoonES
+          lipo -archs "$bin"
+          tests/smoke/run.sh "$bin"
+          sudo tests/smoke/run.sh "$bin"
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            MOONES_EXEC='arch -x86_64' tests/smoke/run.sh "$bin"
+          fi
+
+      - name: Struct layout and unit tests (arm64, and x86_64 under Rosetta)
+        run: |
+          make $MAKE_VARS layout-test unit-test
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            make $MAKE_VARS MOONES_EXEC='arch -x86_64' unit-test
+          else
+            echo "::warning::Rosetta is not installed on this runner"
+          fi
 
   release:
     name: Release
-    needs: [build, test-intel]
+    needs: [build, test-arm64]
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     permissions:
