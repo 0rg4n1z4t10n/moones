@@ -1,7 +1,18 @@
-local function onauthexec (message)
-    local esid = tostring(message.event.exec.target.signing_id)
+-- Based on Apple's "Monitoring System Events with Endpoint Security" sample.
+--
+-- Run it as root with: sudo MoonES example.lua
+-- (the script must be owned by root and not writable by others; see README)
 
-    if esid == "com.apple.TextEdit" then
+local function pid(process)
+    return audit_token_to_pid(process.audit_token)
+end
+
+local function onauthexec (message)
+    local target = message.event.exec.target
+
+    -- a signing identifier alone can be claimed by any ad hoc signed binary,
+    -- so only trust it for Apple platform binaries
+    if target.is_platform_binary and tostring(target.signing_id) == "com.apple.TextEdit" then
         return ES_AUTH_RESULT_DENY
     end
 
@@ -9,40 +20,39 @@ local function onauthexec (message)
 end
 
 local function onauthopen (message)
-    local epath = tostring(message.event.open.file.path)
+    local open = message.event.open
+    local path = tostring(open.file.path)
 
-    if string.sub(epath, 1, 15) == "/usr/local/bin/" then
-        return 0xFFFFFFFD -- deny FWRITE
+    if string.sub(path, 1, 15) == "/usr/local/bin/" then
+        -- allow everything that was asked for except writing
+        return bit.band(open.fflag, bit.bnot(FWRITE)) % 0x100000000
     end
 
-    return 0xFFFFFFFF -- allow *
+    return open.fflag -- allow everything that was asked for
 end
 
 local function onnotifyexec (message)
-    local ppath = tostring(message.process.executable.path)
-    local ppid = 0 / 0 -- TODO(t0rr3sp3dr0): audit_token_to_pid(message.process.audit_token)
-    local epath = tostring(message.event.exec.target.executable.path)
+    local exec = message.event.exec
+    local args = {}
+    for i = 0, es_exec_arg_count(exec) - 1 do
+        args[#args + 1] = tostring(es_exec_arg(exec, i))
+    end
 
-    local s = string.format("%s (pid: %s) | EXEC: New image: %s", ppath, ppid, epath)
-    print(s)
+    print(string.format("%s (pid: %d) | EXEC: New image: %s %s",
+        tostring(message.process.executable.path), pid(message.process),
+        tostring(exec.target.executable.path), table.concat(args, " ")))
 end
 
 local function onnotifyexit (message)
-    local ppath = tostring(message.process.executable.path)
-    local ppid = 0 / 0 -- TODO(t0rr3sp3dr0): audit_token_to_pid(message.process.audit_token)
-    local estat = message.event.exit.stat
-
-    local s = string.format("%s (pid: %s) | EXIT: status: %s", ppath, ppid, estat)
-    print(s)
+    print(string.format("%s (pid: %d) | EXIT: status: %d",
+        tostring(message.process.executable.path), pid(message.process),
+        message.event.exit.stat))
 end
 
 local function onnotifyfork (message)
-    local ppath = tostring(message.process.executable.path)
-    local ppid = 0 / 0 -- TODO(t0rr3sp3dr0): audit_token_to_pid(message.process.audit_token)
-    local epid = 0 / 0 -- TODO(t0rr3sp3dr0): audit_token_to_pid(message.event.fork.child.audit_token)
-
-    local s = string.format("%s (pid: %s) | FORK: Child pid: %s", ppath, ppid, epid)
-    print(s)
+    print(string.format("%s (pid: %d) | FORK: Child pid: %d",
+        tostring(message.process.executable.path), pid(message.process),
+        pid(message.event.fork.child)))
 end
 
 function moones.handler (message)
@@ -57,21 +67,18 @@ function moones.handler (message)
     end
 
     if et == ES_EVENT_TYPE_NOTIFY_EXEC then
-        onnotifyexec(message)
-        return 0 -- unused value
+        return onnotifyexec(message)
     end
 
     if et == ES_EVENT_TYPE_NOTIFY_EXIT then
-        onnotifyexit(message)
-        return 0 -- unused value
+        return onnotifyexit(message)
     end
 
     if et == ES_EVENT_TYPE_NOTIFY_FORK then
-        onnotifyfork(message)
-        return 0 -- unused value
+        return onnotifyfork(message)
     end
 
-    error("unexpected event type " .. tostring(et), 2)
+    error("unexpected event type " .. tostring(moones.event_name(et)), 2)
 end
 
 function moones.events ()

@@ -404,8 +404,10 @@ end
 
 -- Declarations ---------------------------------------------------------------
 
--- Drops comments, top-level extern/static declarations and definitions,
--- _Static_assert, and rewrites constructs LuaJIT doesn't accept.
+-- Drops comments, top-level static declarations and definitions (inline
+-- functions, constants), _Static_assert, and rewrites constructs LuaJIT
+-- doesn't accept. Extern declarations stay, so es_exec_arg and friends can be
+-- called through ffi.C.
 local function build_cdef(tokens)
     local out = {}
     local i = 1
@@ -442,7 +444,11 @@ local function build_cdef(tokens)
         local t = tokens[i]
         if t.kind == "comment" then
             i = i + 1
-        elseif depth == 0 and statement_start and t.kind == "ident" and (t.text == "extern" or t.text == "static" or t.text == "_Static_assert" or t.text == "static_assert") then
+        elseif depth == 0 and statement_start and t.kind == "ident" and t.text == "extern" and tokens[i + 1] and tokens[i + 1].kind == "string" then
+            -- extern "C" { ... } never appears in C, but skip it if it does
+            i = skip_declaration(i)
+            statement_start = true
+        elseif depth == 0 and statement_start and t.kind == "ident" and (t.text == "static" or t.text == "_Static_assert" or t.text == "static_assert" or t.text == "__inline" or t.text == "inline") then
             i = skip_declaration(i)
             statement_start = true
         elseif depth == 0 and statement_start and t.text == ";" then
