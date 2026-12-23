@@ -35,7 +35,7 @@ check() { # name status stderr-regex command...
     shift 3
     "$@" >"$out/stdout" 2>"$out/stderr"
     local status=$?
-    if [[ $status == "$want_status" ]] && grep -Eq -- "$want_re" "$out/stderr"; then
+    if [[ $status == "$want_status" ]] && { [[ -z $want_re ]] || grep -Eq -- "$want_re" "$out/stderr"; }; then
         echo "ok   $name"
         pass=$((pass + 1))
     else
