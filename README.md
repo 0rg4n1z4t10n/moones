@@ -5,7 +5,7 @@ Lua-Scriptable Endpoint Security for macOS
 [/mˈuːnz/](dat/pronunciation.mp3), like the plural of Moon.
 
 ## Getting Started
-1. Download and install MoonES.
+1. Download the PKG from the [latest release](../../releases/latest), sign it as described in [docs/signing.md](docs/signing.md), and install it.
 2. Write a Lua script for MoonES.
 3. Give Full Disk Access to Terminal.
 4. Run `sudo /Applications/MoonES.app/Contents/MacOS/MoonES ./script.lua` in Terminal.
@@ -62,10 +62,13 @@ You haven't started MoonES as root.
 ## Developement
 
 ### Requirements
-1. LuaJIT 2.1 or later.
+1. LuaJIT 2.1 or later, installed under `/usr/local`, or built by `make LUAJIT_PREFIX=dep/luajit`.
 2. Xcode 12.2 or later.
 
 ### Building
 1. Replace [src/embedded.provisionprofile](src/embedded.provisionprofile) with your Provisioning Profile.
-2. Optionally, create [.env](.env) and define `DISABLE_NOTARIZATION` to disable notarization or `SIGNING_IDENTITY` to override the signing identity.
-3. Run `make`.
+2. Optionally, create [.env](.env) and define `NOTARIZE=1` to notarize or `SIGNING_IDENTITY` to override the signing identity (`-` signs ad hoc without the entitlement).
+3. Run `make`, `make pkg` for an installer, or `make test` for the smoke tests.
+
+### Releases
+GitHub Actions builds, tests and packages MoonES on every push, and publishes a release whenever `VERSION` on `master` has no release yet. See [docs/signing.md](docs/signing.md) for signing those builds.

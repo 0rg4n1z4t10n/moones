@@ -1,0 +1,169 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test (arm64 + x86_64 under Rosetta)
+    runs-on: macos-15
+    env:
+      MAKE_VARS: LUAJIT_PREFIX=dep/luajit SIGNING_IDENTITY=-
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: version
+        run: echo "version=$(cat VERSION)" >> "$GITHUB_OUTPUT"
+
+      - name: Select the newest Xcode
+        run: |
+          ls -d /Applications/Xcode*.app
+          xcode=$(ls -d /Applications/Xcode_*.app | grep -Ev 'beta|Release_Candidate|_RC' | sort -V | tail -n 1)
+          sudo xcode-select -s "$xcode"
+          sw_vers
+          xcodebuild -version
+          xcrun --show-sdk-path
+
+      - name: Build LuaJIT (universal)
+        run: make $MAKE_VARS luajit
+
+      - name: Build MoonES.app and the PKG
+        run: make $MAKE_VARS build pkg
+
+      - name: Check architectures
+        run: |
+          for f in out/MoonES.app/Contents/MacOS/MoonES out/MoonES.app/Contents/Frameworks/libluajit-5.1.2.dylib; do
+            archs=$(lipo -archs "$f")
+            echo "$f: $archs"
+            [[ " $archs " == *" arm64 "* && " $archs " == *" x86_64 "* ]]
+          done
+          otool -L out/MoonES.app/Contents/MacOS/MoonES
+          codesign -dvv out/MoonES.app
+          plutil -p out/MoonES.app/Contents/Info.plist
+
+      - name: Struct layout and enum values, C vs LuaJIT FFI
+        run: make $MAKE_VARS layout-test
+
+      - name: Smoke tests (arm64)
+        run: tests/smoke/run.sh out/MoonES.app/Contents/MacOS/MoonES dep/luajit/bin/luajit
+
+      - name: Smoke tests (x86_64 under Rosetta)
+        run: |
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            MOONES_EXEC='arch -x86_64' tests/smoke/run.sh out/MoonES.app/Contents/MacOS/MoonES
+          else
+            echo "::warning::Rosetta is not installed on this runner; x86_64 is tested on the Intel job only"
+          fi
+
+      - name: Smoke tests as root
+        run: sudo tests/smoke/run.sh out/MoonES.app/Contents/MacOS/MoonES
+
+      - name: Install the PKG and test the installed app
+        run: |
+          sudo installer -pkg "out/MoonES-$(cat VERSION).pkg" -target /
+          pkgutil --pkg-info dev.t0rr3sp3dr0.moones.pkg
+          tests/smoke/run.sh /Applications/MoonES.app/Contents/MacOS/MoonES
+
+      - name: Collect release files
+        run: |
+          v=$(cat VERSION)
+          mkdir -p dist
+          cp "out/MoonES-$v.pkg" "dist/MoonES-$v-unsigned.pkg"
+          ditto -c -k --keepParent out/MoonES.app "dist/MoonES-$v-unsigned.app.zip"
+          cp scripts/sign-pkg.sh dist/
+          (cd dist && shasum -a 256 * > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: moones-${{ steps.version.outputs.version }}
+          path: dist/
+          if-no-files-found: error
+
+  test-intel:
+    name: Test on Intel
+    needs: build
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select the newest Xcode
+        run: |
+          xcode=$(ls -d /Applications/Xcode_*.app | grep -Ev 'beta|Release_Candidate|_RC' | sort -V | tail -n 1)
+          sudo xcode-select -s "$xcode"
+          xcodebuild -version
+
+      - name: Build and run the layout test natively on Intel
+        run: make LUAJIT_PREFIX=dep/luajit SIGNING_IDENTITY=- LUAJIT_ARCHES=x86_64 layout-test
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: moones-${{ needs.build.outputs.version }}
+          path: dist
+
+      - name: Install the PKG and test the installed app
+        run: |
+          sw_vers
+          sudo installer -pkg "dist/MoonES-${{ needs.build.outputs.version }}-unsigned.pkg" -target /
+          lipo -archs /Applications/MoonES.app/Contents/MacOS/MoonES
+          tests/smoke/run.sh /Applications/MoonES.app/Contents/MacOS/MoonES
+          sudo tests/smoke/run.sh /Applications/MoonES.app/Contents/MacOS/MoonES
+
+  release:
+    name: Release
+    needs: [build, test-intel]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip if this version is already released
+        id: check
+        run: |
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v$VERSION is already released"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.check.outputs.skip == 'false'
+        uses: actions/download-artifact@v4
+        with:
+          name: moones-${{ needs.build.outputs.version }}
+          path: dist
+
+      - name: Publish
+        if: steps.check.outputs.skip == 'false'
+        run: |
+          cat > notes.md <<NOTES
+          MoonES $VERSION, built by GitHub Actions from ${GITHUB_SHA}.
+
+          The PKG installs MoonES.app to /Applications. It is a universal build (Apple silicon and Intel), signed ad hoc and **without** the Endpoint Security entitlement, so it can't open an Endpoint Security client until it is signed. Sign it with your Developer ID and the entitlement using sign-pkg.sh, as described in [docs/signing.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/docs/signing.md).
+
+          Files:
+          - MoonES-$VERSION-unsigned.pkg: the installer
+          - MoonES-$VERSION-unsigned.app.zip: the same app, zipped
+          - sign-pkg.sh: signs, notarizes and staples the installer
+          - SHA256SUMS
+          NOTES
+          gh release create "v$VERSION" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "MoonES $VERSION" \
+            --notes-file notes.md
