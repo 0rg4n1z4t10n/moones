@@ -77,8 +77,12 @@ pkg: $(PKG)
 luajit: $(DEP_DIR)/luajit/lib/$(LUAJIT_DYLIB)
 .PHONY: luajit
 
-test: build
-	tests/run.sh '$(OUT_DIR)/$(BUNDLE_NAME).app/Contents/MacOS/$(BUNDLE_NAME)' '$(LUAJIT)'
+# Runs the built app without the Endpoint Security entitlement.
+smoke-test: build
+	tests/smoke/run.sh '$(OUT_DIR)/$(BUNDLE_NAME).app/Contents/MacOS/$(BUNDLE_NAME)' '$(LUAJIT)'
+.PHONY: smoke-test
+
+test: smoke-test
 .PHONY: test
 
 clean:

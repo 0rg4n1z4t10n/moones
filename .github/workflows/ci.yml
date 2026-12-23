@@ -46,24 +46,24 @@ jobs:
           plutil -p out/MoonES.app/Contents/Info.plist
 
       - name: Smoke tests (arm64)
-        run: tests/run.sh out/MoonES.app/Contents/MacOS/MoonES dep/luajit/bin/luajit
+        run: tests/smoke/run.sh out/MoonES.app/Contents/MacOS/MoonES dep/luajit/bin/luajit
 
       - name: Smoke tests (x86_64 under Rosetta)
         run: |
           if arch -x86_64 /usr/bin/true 2>/dev/null; then
-            MOONES_EXEC='arch -x86_64' tests/run.sh out/MoonES.app/Contents/MacOS/MoonES
+            MOONES_EXEC='arch -x86_64' tests/smoke/run.sh out/MoonES.app/Contents/MacOS/MoonES
           else
             echo "::warning::Rosetta is not installed on this runner; x86_64 is tested on the Intel job only"
           fi
 
       - name: Smoke tests as root
-        run: sudo tests/run.sh out/MoonES.app/Contents/MacOS/MoonES
+        run: sudo tests/smoke/run.sh out/MoonES.app/Contents/MacOS/MoonES
 
       - name: Install the PKG and test the installed app
         run: |
           sudo installer -pkg "out/MoonES-$(cat VERSION).pkg" -target /
           pkgutil --pkg-info dev.t0rr3sp3dr0.moones.pkg
-          tests/run.sh /Applications/MoonES.app/Contents/MacOS/MoonES
+          tests/smoke/run.sh /Applications/MoonES.app/Contents/MacOS/MoonES
 
       - name: Collect release files
         run: |
@@ -98,8 +98,8 @@ jobs:
           sw_vers
           sudo installer -pkg "dist/MoonES-${{ needs.build.outputs.version }}-unsigned.pkg" -target /
           lipo -archs /Applications/MoonES.app/Contents/MacOS/MoonES
-          tests/run.sh /Applications/MoonES.app/Contents/MacOS/MoonES
-          sudo tests/run.sh /Applications/MoonES.app/Contents/MacOS/MoonES
+          tests/smoke/run.sh /Applications/MoonES.app/Contents/MacOS/MoonES
+          sudo tests/smoke/run.sh /Applications/MoonES.app/Contents/MacOS/MoonES
 
   release:
     name: Release

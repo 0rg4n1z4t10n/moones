@@ -69,4 +69,4 @@ change that, on the command line or in `.env`:
 | `INSTALLER_IDENTITY=...` | Sign the PKG from `make pkg` (and notarize it unless notarization is off) |
 
 `make pkg` writes `out/MoonES-X.Y.Z.pkg`, and `make test` runs the smoke tests
-in `tests/` against `out/MoonES.app`.
+in `tests/smoke/` against `out/MoonES.app`.

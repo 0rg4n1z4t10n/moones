@@ -1,9 +1,9 @@
 #!/bin/bash
 # Smoke tests for a MoonES binary that has no Endpoint Security entitlement.
 #
-# Usage: tests/run.sh BINARY [LUAJIT]
+# Usage: tests/smoke/run.sh BINARY [LUAJIT]
 #
-# Every tests/cases/*.lua file is run as `BINARY file.lua`. Its first lines say
+# Every tests/smoke/cases/*.lua file is run as `BINARY file.lua`. Its first lines say
 # what to expect:
 #   -- expect-status: 1
 #   -- expect-stderr: <extended regular expression>
@@ -16,11 +16,11 @@
 # `luajit -b` to catch syntax errors.
 set -uo pipefail
 
-bin=${1:?usage: tests/run.sh BINARY [LUAJIT]}
+bin=${1:?usage: tests/smoke/run.sh BINARY [LUAJIT]}
 read -r -a exec_prefix <<< "${MOONES_EXEC:-}"
 luajit=${2:-}
 here=$(cd "$(dirname "$0")" && pwd)
-root=$(dirname "$here")
+root=$(cd "$here/../.." && pwd)
 
 es_code=${MOONES_ES_RESULT:-[0-9]+}
 es_re="es_new_client\(.*\) failed: ${es_code}\$"
@@ -60,7 +60,7 @@ done
 
 if [[ -n $luajit ]]; then
     while IFS= read -r -d '' file; do
-        case $file in */tests/cases/syntax-error.lua) continue ;; esac
+        case $file in */tests/smoke/cases/syntax-error.lua) continue ;; esac
         check "luajit -b ${file#"$root"/}" 0 '' "$luajit" -b "$file" "$out/bytecode"
     done < <(find "$root/src" "$root/dat" "$root/tests" -name '*.lua' -print0)
 fi
