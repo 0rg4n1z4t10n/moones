@@ -63,7 +63,7 @@ done
 
 if [[ -n $luajit ]]; then
     while IFS= read -r -d '' file; do
-        case $file in */tests/smoke/cases/syntax-error.lua) continue ;; esac
+        case $file in */tests/smoke/cases/syntax-error.lua | */tests/unit/load-syntax-error.lua) continue ;; esac
         check "luajit -b ${file#"$root"/}" 0 '' "$luajit" -b "$file" "$out/bytecode"
     done < <(find "$root/src" "$root/dat" "$root/tests" -name '*.lua' -print0)
 fi
