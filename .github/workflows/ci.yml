@@ -51,6 +51,17 @@ jobs:
       - name: Struct layout and enum values, C vs LuaJIT FFI
         run: make $MAKE_VARS layout-test
 
+      - name: Unit tests of the Lua bindings (arm64)
+        run: make $MAKE_VARS unit-test
+
+      - name: Unit tests of the Lua bindings (x86_64 under Rosetta)
+        run: |
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            make $MAKE_VARS MOONES_EXEC='arch -x86_64' unit-test
+          else
+            echo "::warning::Rosetta is not installed on this runner; x86_64 is tested on the Intel job only"
+          fi
+
       - name: Smoke tests (arm64)
         run: tests/smoke/run.sh out/MoonES.app/Contents/MacOS/MoonES dep/luajit/bin/luajit
 
@@ -100,8 +111,8 @@ jobs:
           sudo xcode-select -s "$xcode"
           xcodebuild -version
 
-      - name: Build and run the layout test natively on Intel
-        run: make LUAJIT_PREFIX=dep/luajit SIGNING_IDENTITY=- LUAJIT_ARCHES=x86_64 layout-test
+      - name: Layout and unit tests built natively on Intel
+        run: make LUAJIT_PREFIX=dep/luajit SIGNING_IDENTITY=- LUAJIT_ARCHES=x86_64 layout-test unit-test
 
       - uses: actions/download-artifact@v4
         with:
