@@ -5,13 +5,25 @@ endif
 PATH  := $(PATH):/usr/local/libexec:/usr/libexec
 SHELL := PATH='$(PATH)' $(SHELL) -o 'pipefail'
 
+DEP_DIR = dep
 INC_DIR = inc
 LIB_DIR = lib
 OUT_DIR = out
 SRC_DIR = src
 TMP_DIR = tmp
 
-LUAJIT ?= /usr/local/bin/luajit
+VERSION := $(shell cat VERSION)
+
+# LuaJIT can come from an existing install (LUAJIT_PREFIX=/usr/local, the
+# default) or be built from a pinned source tarball as a universal binary with
+# `make LUAJIT_PREFIX=dep/luajit` (what CI does).
+LUAJIT_PREFIX ?= /usr/local
+LUAJIT        ?= $(LUAJIT_PREFIX)/bin/luajit
+LUAJIT_COMMIT ?= b82d612fe6d4d9901e63cb9fb9d7ddd201b03180
+LUAJIT_SHA256 ?= f3d3ac2702e8fac5e7db30d8ac8092e5180113f769d6f5ae0ac88d1f79c2ae9e
+LUAJIT_ARCHES ?= arm64 x86_64
+LUAJIT_DYLIB  := libluajit-5.1.2.dylib
+LUAJIT_MAKE_ARGS = MACOSX_DEPLOYMENT_TARGET='$(MACOSX_DEPLOYMENT_TARGET)' CC='$(CC)' HOST_CC='$(CC)' TARGET_FLAGS='-arch $* -isysroot $(SDK_PATH) -mmacosx-version-min=$(MACOSX_DEPLOYMENT_TARGET)' PREFIX='/usr/local'
 
 CC                ?= $(shell xcrun -f clang)
 CODESIGN          ?= $(shell xcrun -f codesign)
@@ -20,9 +32,10 @@ LIPO              ?= $(shell xcrun -f lipo)
 NOTARYTOOL        ?= $(shell xcrun -f notarytool)
 STAPLER           ?= $(shell xcrun -f stapler)
 
-ARCHES                   ?= $(shell '$(LIPO)' -detailed_info '$(LIB_DIR)/libluajit-5.1.2.dylib' | awk '$$1 == "Non-fat" { print $$NF; }; $$1 == "architecture" { print $$2; };' | sort)
+ARCHES                   ?= $(shell '$(LIPO)' -detailed_info '$(LIB_DIR)/$(LUAJIT_DYLIB)' | awk '$$1 == "Non-fat" { print $$NF; }; $$1 == "architecture" { print $$2; };' | sort)
 MACOSX_DEPLOYMENT_TARGET ?= 10.15
 SDK_PATH                 ?= $(shell xcrun --show-sdk-path)
+EXTRA_CFLAGS             ?=
 
 EMBEDDED_PLIST         := $(shell openssl smime -verify -noverify -inform 'der' -in '$(SRC_DIR)/embedded.provisionprofile')
 APPLICATION_IDENTIFIER := $(shell PlistBuddy -c 'Print :Entitlements:com.apple.application-identifier' '/dev/stdin' <<< '$(EMBEDDED_PLIST)')
@@ -34,8 +47,23 @@ BUNDLE_NAME       ?= $(PROFILE_NAME)
 BUNDLE_IDENTIFIER ?= $(shell cut -d '.' -f '2-' <<< '$(APPLICATION_IDENTIFIER)')
 BUNDLE_COPYRIGHT  ?= $(shell date +'© %Y $(TEAM_NAME). All rights reserved.')
 
-KEYCHAIN_PROFILE ?= $(TEAM_IDENTIFIER)
-SIGNING_IDENTITY ?= $(TEAM_IDENTIFIER)
+KEYCHAIN_PROFILE   ?= $(TEAM_IDENTIFIER)
+SIGNING_IDENTITY   ?= $(TEAM_IDENTIFIER)
+INSTALLER_IDENTITY ?=
+PKG_IDENTIFIER     ?= $(BUNDLE_IDENTIFIER).pkg
+
+# SIGNING_IDENTITY=- signs ad hoc, which is what CI ships. An ad hoc signature
+# cannot carry the restricted Endpoint Security entitlement (AMFI would refuse to
+# launch the binary), so it is left out and notarization is skipped. See
+# docs/signing.md for signing a release afterwards.
+AD_HOC := $(filter -,$(SIGNING_IDENTITY))
+ifneq ($(AD_HOC),)
+DISABLE_NOTARIZATION := 1
+endif
+ENTITLEMENTS_FLAGS = $(if $(AD_HOC),,--entitlements '$(TMP_DIR)/$(BUNDLE_NAME).entitlements')
+TIMESTAMP_FLAGS    = $(if $(AD_HOC),,--timestamp)
+
+PKG := $(OUT_DIR)/$(BUNDLE_NAME)-$(VERSION).pkg
 
 all: clean build
 .PHONY: all
@@ -43,28 +71,76 @@ all: clean build
 build: $(OUT_DIR)/$(BUNDLE_NAME).app
 .PHONY: build
 
+pkg: $(PKG)
+.PHONY: pkg
+
+luajit: $(DEP_DIR)/luajit/lib/$(LUAJIT_DYLIB)
+.PHONY: luajit
+
+test: build
+	tests/run.sh '$(OUT_DIR)/$(BUNDLE_NAME).app/Contents/MacOS/$(BUNDLE_NAME)' '$(LUAJIT)'
+.PHONY: test
+
 clean:
 	rm -Rf '$(INC_DIR)' '$(LIB_DIR)' '$(OUT_DIR)' '$(TMP_DIR)'
 .PHONY: clean
 
+distclean: clean
+	rm -Rf '$(DEP_DIR)'
+.PHONY: distclean
+
+# LuaJIT, built from a pinned tarball for every arch in LUAJIT_ARCHES and merged
+# with lipo. The x86_64 slice is cross-compiled when the host is arm64.
+$(DEP_DIR)/LuaJIT-$(LUAJIT_COMMIT).tar.gz:
+	mkdir -p '$(DEP_DIR)'
+	curl -fsSL --retry 4 -o '$@!' 'https://github.com/LuaJIT/LuaJIT/archive/$(LUAJIT_COMMIT).tar.gz'
+	echo '$(LUAJIT_SHA256)  $@!' | shasum -a 256 -c -
+	mv -f '$@'{'!',''}
+
+$(DEP_DIR)/luajit-%/.done: $(DEP_DIR)/LuaJIT-$(LUAJIT_COMMIT).tar.gz
+	rm -Rf '$(@D)'
+	mkdir -p '$(@D)/src' '$(@D)/root'
+	tar -xzf '$<' --strip-components 1 -C '$(@D)/src'
+	MACOSX_DEPLOYMENT_TARGET='$(MACOSX_DEPLOYMENT_TARGET)' $(MAKE) -C '$(@D)/src' $(LUAJIT_MAKE_ARGS) amalg
+	MACOSX_DEPLOYMENT_TARGET='$(MACOSX_DEPLOYMENT_TARGET)' $(MAKE) -C '$(@D)/src' $(LUAJIT_MAKE_ARGS) DESTDIR='$(abspath $(@D)/root)' install
+	touch '$@'
+
+$(DEP_DIR)/luajit/lib/$(LUAJIT_DYLIB): $(patsubst %,$(DEP_DIR)/luajit-%/.done,$(LUAJIT_ARCHES))
+	rm -Rf '$(DEP_DIR)/luajit'
+	mkdir -p '$(DEP_DIR)/luajit/bin' '$(DEP_DIR)/luajit/include' '$(DEP_DIR)/luajit/lib'
+	cp -Rf '$(DEP_DIR)/luajit-$(firstword $(LUAJIT_ARCHES))/root/usr/local/include/luajit-2.1' '$(DEP_DIR)/luajit/include/'
+	'$(LIPO)' -create $(patsubst %,'$(DEP_DIR)/luajit-%/root/usr/local/bin/luajit',$(LUAJIT_ARCHES)) -output '$(DEP_DIR)/luajit/bin/luajit'
+	'$(LIPO)' -create $(patsubst %,'$(DEP_DIR)/luajit-%/root/usr/local/lib/$(LUAJIT_DYLIB)',$(LUAJIT_ARCHES)) -output '$@!'
+	mv -f '$@'{'!',''}
+
 $(INC_DIR) $(LIB_DIR) $(OUT_DIR) $(TMP_DIR) $(TMP_DIR)/$(BUNDLE_NAME).app/Contents $(TMP_DIR)/$(BUNDLE_NAME).app/Contents/Frameworks $(TMP_DIR)/$(BUNDLE_NAME).app/Contents/MacOS:
 	mkdir -p '$@'
 
-$(INC_DIR)/%.h: /usr/local/include/luajit-2.1/%.h | $(INC_DIR)
+$(LUAJIT_PREFIX)/include/luajit-2.1/%.h: $(LUAJIT_PREFIX)/lib/$(LUAJIT_DYLIB)
+	@test -f '$@'
+
+$(INC_DIR)/%.h: $(LUAJIT_PREFIX)/include/luajit-2.1/%.h | $(INC_DIR)
 	cp -f '$<' '$@'
 
-$(LIB_DIR)/%.dylib: /usr/local/lib/%.dylib | $(LIB_DIR)
-	cp -f '$<' '$@'
+$(LUAJIT): $(LUAJIT_PREFIX)/lib/$(LUAJIT_DYLIB)
+	@test -x '$@'
+
+$(LIB_DIR)/$(LUAJIT_DYLIB): $(LUAJIT_PREFIX)/lib/$(LUAJIT_DYLIB) | $(LIB_DIR)
+	cp -f '$<' '$@!'
+	'$(INSTALL_NAME_TOOL)' -id '@rpath/$(LUAJIT_DYLIB)' '$@!'
+	mv -f '$@'{'!',''}
 
 $(TMP_DIR)/0: | $(TMP_DIR)
 	printf '\0' > '$@'
 
-$(TMP_DIR)/Info.plist: $(SRC_DIR)/Info.plist | $(TMP_DIR)
+$(TMP_DIR)/Info.plist: $(SRC_DIR)/Info.plist VERSION | $(TMP_DIR)
 	cp -f '$<' '$@!'
 	PlistBuddy -c 'Add :CFBundleExecutable string "$(BUNDLE_NAME)"' '$@!'
 	PlistBuddy -c 'Add :CFBundleIdentifier string "$(BUNDLE_IDENTIFIER)"' '$@!'
 	PlistBuddy -c 'Add :CFBundleName string "$(BUNDLE_NAME)"' '$@!'
 	PlistBuddy -c 'Add :NSHumanReadableCopyright string "$(BUNDLE_COPYRIGHT)"' '$@!'
+	PlistBuddy -c 'Set :CFBundleShortVersionString "$(VERSION)"' '$@!'
+	PlistBuddy -c 'Set :CFBundleVersion "$(VERSION)"' '$@!'
 	mv -f '$@'{'!',''}
 
 $(TMP_DIR)/$(BUNDLE_NAME).entitlements: $(SRC_DIR)/entitlements.plist | $(TMP_DIR)
@@ -73,7 +149,7 @@ $(TMP_DIR)/$(BUNDLE_NAME).entitlements: $(SRC_DIR)/entitlements.plist | $(TMP_DI
 	mv -f '$@'{'!',''}
 
 $(TMP_DIR)/EndpointSecurity.i: $(SRC_DIR)/EndpointSecurity.h | $(TMP_DIR)
-	'$(CC)' -E -o'$@' '$<'
+	'$(CC)' -E -isysroot '$(SDK_PATH)' -o'$@' '$<'
 
 $(TMP_DIR)/cdef.i: $(TMP_DIR)/EndpointSecurity.i
 	cat '$<' | grep -Ev '^#' | tr '\n' '\t' | sed -E -e 's/extern [^;]+;//g' -e 's/static const [^;]+;//g' -e 's/static inline [^}]+}//g' | tr '\t' '\n' | grep -Ev '^$$' | sed -E -e 's/enum : [^ ]+/enum/g' -e 's/\(\^/(*/g' -e 's/([ *])_N(onnull|ullable) /\1 /g' -e 's/__attribute__\s*\(\(.+\)\)\s*//g' > '$@'
@@ -81,8 +157,8 @@ $(TMP_DIR)/cdef.i: $(TMP_DIR)/EndpointSecurity.i
 $(TMP_DIR)/cdef.h: $(TMP_DIR)/cdef.i $(TMP_DIR)/0
 	cat $(patsubst %,'%',$(subst ','"'"',$^)) | xxd -i -n 'cdef_i' -u | sed -E -e 's/ 0X/ 0x/g' -e 's/([0-9A-F])$$/\1,/g' -e 's/^unsigned char /const char /g' -e '/^unsigned int /d' > '$@'
 
-$(TMP_DIR)/prelude.luac: $(SRC_DIR)/prelude.lua | $(TMP_DIR)
-	'$(LUAJIT)' -b '$^' '$@'
+$(TMP_DIR)/prelude.luac: $(SRC_DIR)/prelude.lua $(LUAJIT) | $(TMP_DIR)
+	'$(LUAJIT)' -b '$<' '$@'
 
 $(TMP_DIR)/prelude.h: $(TMP_DIR)/prelude.luac
 	xxd -i -n 'prelude_luac' -u '$^' | sed -E -e 's/ 0X/ 0x/g' -e 's/([0-9A-F])$$/\1,/g' -e 's/^unsigned char /const char /g' -e '/^unsigned int /d' > '$@'
@@ -90,14 +166,14 @@ $(TMP_DIR)/prelude.h: $(TMP_DIR)/prelude.luac
 $(SRC_DIR)/lua.c: $(TMP_DIR)/cdef.h $(TMP_DIR)/prelude.h
 	touch '$@'
 
-$(TMP_DIR)/$(BUNDLE_NAME): $(SRC_DIR)/main.c $(SRC_DIR)/lua.h $(SRC_DIR)/lua.c $(SRC_DIR)/defer.h $(LIB_DIR)/libluajit-5.1.2.dylib $(INC_DIR)/lualib.h $(INC_DIR)/luajit.h $(INC_DIR)/luaconf.h $(INC_DIR)/lua.h $(INC_DIR)/lauxlib.h $(TMP_DIR)/$(BUNDLE_NAME).entitlements | $(TMP_DIR)
-	'$(CC)' -I'$(INC_DIR)' -L'$(LIB_DIR)' -O'2' -W'all' -W'error' -W'extra' -W'pedantic' $(patsubst %,-arch '%',$(ARCHES)) -isysroot '$(SDK_PATH)' -l'luajit-5.1.2' -l'EndpointSecurity' -mmacosx-version-min='$(MACOSX_DEPLOYMENT_TARGET)' -o'$@!' $(patsubst %,'%',$(subst ','"'"',$(filter %.c,$^)))
-	'$(CODESIGN)' -s '$(SIGNING_IDENTITY)' --entitlements '$(TMP_DIR)/$(BUNDLE_NAME).entitlements' -o 'runtime' --runtime-version '$(MACOSX_DEPLOYMENT_TARGET)' -f '$@!'
+$(TMP_DIR)/$(BUNDLE_NAME): $(SRC_DIR)/main.c $(SRC_DIR)/lua.h $(SRC_DIR)/lua.c $(SRC_DIR)/defer.h $(TMP_DIR)/cdef.h $(TMP_DIR)/prelude.h $(LIB_DIR)/$(LUAJIT_DYLIB) $(INC_DIR)/lualib.h $(INC_DIR)/luajit.h $(INC_DIR)/luaconf.h $(INC_DIR)/lua.h $(INC_DIR)/lauxlib.h $(TMP_DIR)/$(BUNDLE_NAME).entitlements | $(TMP_DIR)
+	'$(CC)' -I'$(INC_DIR)' -I'$(TMP_DIR)' -L'$(LIB_DIR)' -O'2' -W'all' -W'error' -W'extra' -W'pedantic' $(patsubst %,-arch '%',$(ARCHES)) -isysroot '$(SDK_PATH)' -l'luajit-5.1.2' -l'EndpointSecurity' -mmacosx-version-min='$(MACOSX_DEPLOYMENT_TARGET)' $(EXTRA_CFLAGS) -o'$@!' $(patsubst %,'%',$(subst ','"'"',$(filter %.c,$^)))
+	'$(CODESIGN)' -s '$(SIGNING_IDENTITY)' $(ENTITLEMENTS_FLAGS) $(TIMESTAMP_FLAGS) -o 'runtime' --runtime-version '$(MACOSX_DEPLOYMENT_TARGET)' -f '$@!'
 	mv -f '$@'{'!',''}
 
-$(TMP_DIR)/libluajit-5.1.2.dylib: $(LIB_DIR)/libluajit-5.1.2.dylib | $(TMP_DIR)
+$(TMP_DIR)/$(LUAJIT_DYLIB): $(LIB_DIR)/$(LUAJIT_DYLIB) | $(TMP_DIR)
 	cp -f '$<' '$@!'
-	'$(CODESIGN)' -s '$(SIGNING_IDENTITY)' -f '$@!'
+	'$(CODESIGN)' -s '$(SIGNING_IDENTITY)' $(TIMESTAMP_FLAGS) -o 'runtime' -f '$@!'
 	mv -f '$@'{'!',''}
 
 $(TMP_DIR)/$(BUNDLE_NAME).app/Contents/Info.plist: $(TMP_DIR)/Info.plist | $(TMP_DIR)/$(BUNDLE_NAME).app/Contents
@@ -106,20 +182,21 @@ $(TMP_DIR)/$(BUNDLE_NAME).app/Contents/Info.plist: $(TMP_DIR)/Info.plist | $(TMP
 $(TMP_DIR)/$(BUNDLE_NAME).app/Contents/embedded.provisionprofile: $(SRC_DIR)/embedded.provisionprofile | $(TMP_DIR)/$(BUNDLE_NAME).app/Contents
 	cp -f '$<' '$@'
 
-$(TMP_DIR)/$(BUNDLE_NAME).app/Contents/Frameworks/libluajit-5.1.2.dylib: $(TMP_DIR)/libluajit-5.1.2.dylib | $(TMP_DIR)/$(BUNDLE_NAME).app/Contents/Frameworks
+$(TMP_DIR)/$(BUNDLE_NAME).app/Contents/Frameworks/$(LUAJIT_DYLIB): $(TMP_DIR)/$(LUAJIT_DYLIB) | $(TMP_DIR)/$(BUNDLE_NAME).app/Contents/Frameworks
 	cp -f '$<' '$@'
 
 $(TMP_DIR)/$(BUNDLE_NAME).app/Contents/MacOS/$(BUNDLE_NAME): $(TMP_DIR)/$(BUNDLE_NAME) $(TMP_DIR)/$(BUNDLE_NAME).entitlements | $(TMP_DIR)/$(BUNDLE_NAME).app/Contents/MacOS
 	cp -f '$<' '$@!'
-	'$(INSTALL_NAME_TOOL)' -add_rpath '@loader_path/../Frameworks' -change '/usr/local/lib/libluajit-5.1.2.dylib' '@rpath/libluajit-5.1.2.dylib' '$@!'
-	'$(CODESIGN)' -s '$(SIGNING_IDENTITY)' --entitlements '$(TMP_DIR)/$(BUNDLE_NAME).entitlements' -o 'runtime' --runtime-version '$(MACOSX_DEPLOYMENT_TARGET)' -f '$@!'
+	'$(INSTALL_NAME_TOOL)' -add_rpath '@loader_path/../Frameworks' '$@!'
+	'$(CODESIGN)' -s '$(SIGNING_IDENTITY)' $(ENTITLEMENTS_FLAGS) $(TIMESTAMP_FLAGS) -o 'runtime' --runtime-version '$(MACOSX_DEPLOYMENT_TARGET)' -f '$@!'
 	mv -f '$@'{'!',''}
 
-$(TMP_DIR)/$(BUNDLE_NAME).app/Contents/_CodeSignature/CodeResources: $(TMP_DIR)/$(BUNDLE_NAME).app/Contents/Info.plist $(TMP_DIR)/$(BUNDLE_NAME).app/Contents/embedded.provisionprofile $(TMP_DIR)/$(BUNDLE_NAME).app/Contents/Frameworks/libluajit-5.1.2.dylib $(TMP_DIR)/$(BUNDLE_NAME).app/Contents/MacOS/$(BUNDLE_NAME) $(TMP_DIR)/$(BUNDLE_NAME).entitlements
-	'$(CODESIGN)' -s '$(SIGNING_IDENTITY)' --entitlements '$(TMP_DIR)/$(BUNDLE_NAME).entitlements' -o 'runtime' --runtime-version '$(MACOSX_DEPLOYMENT_TARGET)' -f '$(patsubst %/,%,$(dir $(patsubst %/,%,$(dir $(patsubst %/,%,$(dir $@))))))'
+$(TMP_DIR)/$(BUNDLE_NAME).app/Contents/_CodeSignature/CodeResources: $(TMP_DIR)/$(BUNDLE_NAME).app/Contents/Info.plist $(TMP_DIR)/$(BUNDLE_NAME).app/Contents/embedded.provisionprofile $(TMP_DIR)/$(BUNDLE_NAME).app/Contents/Frameworks/$(LUAJIT_DYLIB) $(TMP_DIR)/$(BUNDLE_NAME).app/Contents/MacOS/$(BUNDLE_NAME) $(TMP_DIR)/$(BUNDLE_NAME).entitlements
+	'$(CODESIGN)' -s '$(SIGNING_IDENTITY)' $(ENTITLEMENTS_FLAGS) $(TIMESTAMP_FLAGS) -o 'runtime' --runtime-version '$(MACOSX_DEPLOYMENT_TARGET)' -f '$(patsubst %/,%,$(dir $(patsubst %/,%,$(dir $(patsubst %/,%,$(dir $@))))))'
 
 ifdef DISABLE_NOTARIZATION
 $(OUT_DIR)/$(BUNDLE_NAME).app: $(TMP_DIR)/$(BUNDLE_NAME).app/Contents/_CodeSignature/CodeResources | $(OUT_DIR)
+	rm -Rf '$@'
 	cp -af '$(patsubst %/,%,$(dir $(patsubst %/,%,$(dir $(patsubst %/,%,$(dir $<))))))' '$@'
 else
 $(TMP_DIR)/$(BUNDLE_NAME).zip: $(TMP_DIR)/$(BUNDLE_NAME).app/Contents/_CodeSignature/CodeResources
@@ -130,5 +207,33 @@ $(TMP_DIR)/$(BUNDLE_NAME).app/Contents/CodeResources: $(TMP_DIR)/$(BUNDLE_NAME).
 	'$(STAPLER)' staple '$(patsubst %/,%,$(dir $(patsubst %/,%,$(dir $@))))'
 
 $(OUT_DIR)/$(BUNDLE_NAME).app: $(TMP_DIR)/$(BUNDLE_NAME).app/Contents/CodeResources | $(OUT_DIR)
+	rm -Rf '$@'
 	cp -af '$(patsubst %/,%,$(dir $(patsubst %/,%,$(dir $<))))' '$@'
 endif
+
+# Installer package that puts the app in /Applications. It is signed only when
+# INSTALLER_IDENTITY is set, and notarized only when it is signed and
+# notarization is enabled.
+$(TMP_DIR)/pkgroot/$(BUNDLE_NAME).app: $(OUT_DIR)/$(BUNDLE_NAME).app
+	rm -Rf '$(TMP_DIR)/pkgroot'
+	mkdir -p '$(TMP_DIR)/pkgroot'
+	ditto '$<' '$@'
+
+$(TMP_DIR)/component.plist: $(TMP_DIR)/pkgroot/$(BUNDLE_NAME).app
+	pkgbuild --analyze --root '$(TMP_DIR)/pkgroot' '$@!'
+	PlistBuddy -c 'Set :0:BundleIsRelocatable false' '$@!'
+	PlistBuddy -c 'Set :0:BundleIsVersionChecked false' '$@!'
+	mv -f '$@'{'!',''}
+
+$(TMP_DIR)/component.pkg: $(TMP_DIR)/pkgroot/$(BUNDLE_NAME).app $(TMP_DIR)/component.plist
+	pkgbuild --root '$(TMP_DIR)/pkgroot' --component-plist '$(TMP_DIR)/component.plist' --identifier '$(PKG_IDENTIFIER)' --version '$(VERSION)' --install-location '/Applications' '$@'
+
+$(PKG): $(TMP_DIR)/component.pkg | $(OUT_DIR)
+	productbuild --identifier '$(PKG_IDENTIFIER)' --version '$(VERSION)' --package '$<' $(if $(INSTALLER_IDENTITY),--sign '$(INSTALLER_IDENTITY)' --timestamp) '$@!'
+ifndef DISABLE_NOTARIZATION
+ifneq ($(INSTALLER_IDENTITY),)
+	'$(NOTARYTOOL)' submit -p '$(KEYCHAIN_PROFILE)' --wait '$@!'
+	'$(STAPLER)' staple '$@!'
+endif
+endif
+	mv -f '$@'{'!',''}
