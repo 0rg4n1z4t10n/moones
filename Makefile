@@ -25,8 +25,15 @@ LUAJIT_COMMIT ?= b82d612fe6d4d9901e63cb9fb9d7ddd201b03180
 LUAJIT_SHA256 ?= f3d3ac2702e8fac5e7db30d8ac8092e5180113f769d6f5ae0ac88d1f79c2ae9e
 LUAJIT_ARCHES ?= arm64 x86_64
 LUAJIT_DYLIB  := libluajit-5.1.2.dylib
-LUAJIT_MAKE_ARGS = MACOSX_DEPLOYMENT_TARGET='$(MACOSX_DEPLOYMENT_TARGET)' CC='$(CC)' HOST_CC='$(CC)' TARGET_FLAGS='-arch $* -isysroot $(SDK_PATH) -mmacosx-version-min=$(MACOSX_DEPLOYMENT_TARGET)' PREFIX='/usr/local'
+# The pinned LuaJIT is configured for its final place under dep/, so that
+# `luajit -b` finds its jit.* modules there.
+LUAJIT_BUILD_PREFIX := $(abspath $(DEP_DIR)/luajit)
+LUAJIT_MAKE_ARGS = MACOSX_DEPLOYMENT_TARGET='$(MACOSX_DEPLOYMENT_TARGET)' CC='$(CC)' HOST_CC='$(CC)' TARGET_FLAGS='-arch $* -isysroot $(SDK_PATH) -mmacosx-version-min=$(MACOSX_DEPLOYMENT_TARGET)' PREFIX='$(LUAJIT_BUILD_PREFIX)'
 
+# make's built-in default for CC is "cc", which would hide the ?= below.
+ifeq ($(origin CC),default)
+CC                := $(shell xcrun -f clang)
+endif
 CC                ?= $(shell xcrun -f clang)
 CODESIGN          ?= $(shell xcrun -f codesign)
 INSTALL_NAME_TOOL ?= $(shell xcrun -f install_name_tool)
@@ -126,10 +133,11 @@ $(DEP_DIR)/luajit-%/.done: $(DEP_DIR)/LuaJIT-$(LUAJIT_COMMIT).tar.gz
 
 $(DEP_DIR)/luajit/lib/$(LUAJIT_DYLIB): $(patsubst %,$(DEP_DIR)/luajit-%/.done,$(LUAJIT_ARCHES))
 	rm -Rf '$(DEP_DIR)/luajit'
-	mkdir -p '$(DEP_DIR)/luajit/bin' '$(DEP_DIR)/luajit/include' '$(DEP_DIR)/luajit/lib'
-	cp -Rf '$(DEP_DIR)/luajit-$(firstword $(LUAJIT_ARCHES))/root/usr/local/include/luajit-2.1' '$(DEP_DIR)/luajit/include/'
-	'$(LIPO)' -create $(patsubst %,'$(DEP_DIR)/luajit-%/root/usr/local/bin/luajit',$(LUAJIT_ARCHES)) -output '$(DEP_DIR)/luajit/bin/luajit'
-	'$(LIPO)' -create $(patsubst %,'$(DEP_DIR)/luajit-%/root/usr/local/lib/$(LUAJIT_DYLIB)',$(LUAJIT_ARCHES)) -output '$@!'
+	mkdir -p '$(DEP_DIR)/luajit/bin' '$(DEP_DIR)/luajit/include' '$(DEP_DIR)/luajit/lib' '$(DEP_DIR)/luajit/share'
+	cp -Rf '$(DEP_DIR)/luajit-$(firstword $(LUAJIT_ARCHES))/root$(LUAJIT_BUILD_PREFIX)/include/luajit-2.1' '$(DEP_DIR)/luajit/include/'
+	cp -Rf '$(DEP_DIR)/luajit-$(firstword $(LUAJIT_ARCHES))/root$(LUAJIT_BUILD_PREFIX)/share/luajit-2.1' '$(DEP_DIR)/luajit/share/'
+	'$(LIPO)' -create $(patsubst %,'$(DEP_DIR)/luajit-%/root$(LUAJIT_BUILD_PREFIX)/bin/luajit',$(LUAJIT_ARCHES)) -output '$(DEP_DIR)/luajit/bin/luajit'
+	'$(LIPO)' -create $(patsubst %,'$(DEP_DIR)/luajit-%/root$(LUAJIT_BUILD_PREFIX)/lib/$(LUAJIT_DYLIB)',$(LUAJIT_ARCHES)) -output '$@!'
 	mv -f '$@'{'!',''}
 
 $(INC_DIR) $(LIB_DIR) $(OUT_DIR) $(TMP_DIR) $(TMP_DIR)/$(BUNDLE_NAME).app/Contents $(TMP_DIR)/$(BUNDLE_NAME).app/Contents/Frameworks $(TMP_DIR)/$(BUNDLE_NAME).app/Contents/MacOS:
