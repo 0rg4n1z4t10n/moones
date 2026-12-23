@@ -23,6 +23,12 @@ Each release has these files:
   Endpoint Security entitlement. The app already embeds the profile in
   `src/embedded.provisionprofile` (team `598GJZBDVH`, `dev.t0rr3sp3dr0.moones`).
   To use another one, set `PROVISIONING_PROFILE` to its path.
+- **Renewal date:** the only Developer ID Application certificate that this
+  profile allows expires on **February 1, 2027**. Builds signed and timestamped
+  before then keep working. To sign after that date, renew the certificate,
+  regenerate the profile in the Apple Developer portal so it includes the new
+  certificate, and pass the new profile with `PROVISIONING_PROFILE` (or commit
+  it as `src/embedded.provisionprofile`).
 - For notarization, a notarytool keychain profile, stored once with:
 
   ```sh
@@ -56,17 +62,21 @@ Other identities can be chosen with `APP_IDENTITY` and `INSTALLER_IDENTITY`
 
 ## Building and signing locally
 
-`make` still works the way it always did: with LuaJIT installed under
-`/usr/local` it signs with the team identifier from the provisioning profile
-and notarizes with the `KEYCHAIN_PROFILE` notarytool profile. These variables
-change that, on the command line or in `.env`:
+With LuaJIT installed under `/usr/local`, `make` signs with the team
+identifier from the provisioning profile. Notarization is now opt-in, so
+ordinary rebuilds don't submit to Apple each time: add `NOTARIZE=1` to notarize
+with the `KEYCHAIN_PROFILE` notarytool profile. These variables change the
+build, on the command line or in `.env`:
 
 | Variable | Effect |
 | --- | --- |
 | `LUAJIT_PREFIX=dep/luajit` | Build LuaJIT from a pinned source tarball as a universal library instead of using `/usr/local` |
 | `SIGNING_IDENTITY=-` | Sign ad hoc, without the entitlement, and skip notarization (what CI does) |
-| `DISABLE_NOTARIZATION=1` | Sign with your identity but skip notarization |
-| `INSTALLER_IDENTITY=...` | Sign the PKG from `make pkg` (and notarize it unless notarization is off) |
+| `NOTARIZE=1` | Notarize and staple the app (and the PKG when it is signed) |
+| `DISABLE_NOTARIZATION=1` | Never notarize, even with `NOTARIZE=1` |
+| `INSTALLER_IDENTITY=...` | Sign the PKG from `make pkg` |
 
-`make pkg` writes `out/MoonES-X.Y.Z.pkg`, and `make test` runs the smoke tests
-in `tests/smoke/` against `out/MoonES.app`.
+`make pkg` writes `out/MoonES-X.Y.Z.pkg`. `make test` runs the smoke tests in
+`tests/smoke/` against `out/MoonES.app` and checks, with `tests/layout/`, that
+LuaJIT lays out every Endpoint Security struct and enum the way C does on each
+architecture.

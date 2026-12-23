@@ -3,7 +3,9 @@ include .env
 endif
 
 PATH  := $(PATH):/usr/local/libexec:/usr/libexec
-SHELL := PATH='$(PATH)' $(SHELL) -o 'pipefail'
+# The recipes use bash features (here-strings, brace expansion, pipefail), so
+# bash is named explicitly instead of relying on what /bin/sh happens to be.
+SHELL := PATH='$(PATH)' /bin/bash -o 'pipefail'
 
 DEP_DIR = dep
 INC_DIR = inc
@@ -56,9 +58,16 @@ PKG_IDENTIFIER     ?= $(BUNDLE_IDENTIFIER).pkg
 # cannot carry the restricted Endpoint Security entitlement (AMFI would refuse to
 # launch the binary), so it is left out and notarization is skipped. See
 # docs/signing.md for signing a release afterwards.
+#
+# Notarization is opt-in with NOTARIZE=1, so ordinary rebuilds don't submit to
+# Apple each time. DISABLE_NOTARIZATION still turns it off.
 AD_HOC := $(filter -,$(SIGNING_IDENTITY))
+NOTARIZE ?=
 ifneq ($(AD_HOC),)
-DISABLE_NOTARIZATION := 1
+override NOTARIZE :=
+endif
+ifneq ($(DISABLE_NOTARIZATION),)
+override NOTARIZE :=
 endif
 ENTITLEMENTS_FLAGS = $(if $(AD_HOC),,--entitlements '$(TMP_DIR)/$(BUNDLE_NAME).entitlements')
 TIMESTAMP_FLAGS    = $(if $(AD_HOC),,--timestamp)
@@ -82,7 +91,13 @@ smoke-test: build
 	tests/smoke/run.sh '$(OUT_DIR)/$(BUNDLE_NAME).app/Contents/MacOS/$(BUNDLE_NAME)' '$(LUAJIT)'
 .PHONY: smoke-test
 
-test: smoke-test
+# Checks that LuaJIT lays out every Endpoint Security type and enum the way C
+# does, on each architecture in the build that this Mac can run.
+layout-test: $(TMP_DIR)/cdef.i $(TMP_DIR)/schema.lua $(LIB_DIR)/$(LUAJIT_DYLIB) $(LUAJIT)
+	tests/layout/run.sh '$(LUAJIT)' '$(TMP_DIR)/schema.lua' '$(TMP_DIR)/cdef.i' '$(CC)' '$(SDK_PATH)' '$(MACOSX_DEPLOYMENT_TARGET)' $(ARCHES)
+.PHONY: layout-test
+
+test: layout-test smoke-test
 .PHONY: test
 
 clean:
@@ -153,15 +168,26 @@ $(TMP_DIR)/$(BUNDLE_NAME).entitlements: $(SRC_DIR)/entitlements.plist | $(TMP_DI
 	mv -f '$@'{'!',''}
 
 $(TMP_DIR)/EndpointSecurity.i: $(SRC_DIR)/EndpointSecurity.h | $(TMP_DIR)
-	'$(CC)' -E -isysroot '$(SDK_PATH)' -o'$@' '$<'
+	'$(CC)' -E -C -isysroot '$(SDK_PATH)' -o'$@' '$<'
 
-$(TMP_DIR)/cdef.i: $(TMP_DIR)/EndpointSecurity.i
-	cat '$<' | grep -Ev '^#' | tr '\n' '\t' | sed -E -e 's/extern [^;]+;//g' -e 's/static const [^;]+;//g' -e 's/static inline [^}]+}//g' | tr '\t' '\n' | grep -Ev '^$$' | sed -E -e 's/enum : [^ ]+/enum/g' -e 's/\(\^/(*/g' -e 's/([ *])_N(onnull|ullable) /\1 /g' -e 's/__attribute__\s*\(\(.+\)\)\s*//g' > '$@'
+# src/cdef.lua turns the preprocessed headers into declarations LuaJIT accepts
+# (tmp/cdef.i) and a schema of every es_* type with the message version that
+# introduced each field (tmp/schema.lua). It fails if LuaJIT can't parse them.
+$(TMP_DIR)/cdef.i: $(TMP_DIR)/EndpointSecurity.i $(SRC_DIR)/cdef.lua $(LUAJIT)
+	'$(LUAJIT)' '$(SRC_DIR)/cdef.lua' '$<' '$@!' '$(TMP_DIR)/schema.lua!'
+	mv -f '$(TMP_DIR)/schema.lua'{'!',''}
+	mv -f '$@'{'!',''}
+
+$(TMP_DIR)/schema.lua: $(TMP_DIR)/cdef.i
+	@test -f '$@'
 
 $(TMP_DIR)/cdef.h: $(TMP_DIR)/cdef.i $(TMP_DIR)/0
 	cat $(patsubst %,'%',$(subst ','"'"',$^)) | xxd -i -n 'cdef_i' -u | sed -E -e 's/ 0X/ 0x/g' -e 's/([0-9A-F])$$/\1,/g' -e 's/^unsigned char /const char /g' -e '/^unsigned int /d' > '$@'
 
-$(TMP_DIR)/prelude.luac: $(SRC_DIR)/prelude.lua $(LUAJIT) | $(TMP_DIR)
+$(TMP_DIR)/prelude.lua: $(TMP_DIR)/schema.lua $(SRC_DIR)/prelude.lua | $(TMP_DIR)
+	cat $(patsubst %,'%',$(subst ','"'"',$^)) > '$@'
+
+$(TMP_DIR)/prelude.luac: $(TMP_DIR)/prelude.lua $(LUAJIT) | $(TMP_DIR)
 	'$(LUAJIT)' -b '$<' '$@'
 
 $(TMP_DIR)/prelude.h: $(TMP_DIR)/prelude.luac
@@ -198,7 +224,7 @@ $(TMP_DIR)/$(BUNDLE_NAME).app/Contents/MacOS/$(BUNDLE_NAME): $(TMP_DIR)/$(BUNDLE
 $(TMP_DIR)/$(BUNDLE_NAME).app/Contents/_CodeSignature/CodeResources: $(TMP_DIR)/$(BUNDLE_NAME).app/Contents/Info.plist $(TMP_DIR)/$(BUNDLE_NAME).app/Contents/embedded.provisionprofile $(TMP_DIR)/$(BUNDLE_NAME).app/Contents/Frameworks/$(LUAJIT_DYLIB) $(TMP_DIR)/$(BUNDLE_NAME).app/Contents/MacOS/$(BUNDLE_NAME) $(TMP_DIR)/$(BUNDLE_NAME).entitlements
 	'$(CODESIGN)' -s '$(SIGNING_IDENTITY)' $(ENTITLEMENTS_FLAGS) $(TIMESTAMP_FLAGS) -o 'runtime' --runtime-version '$(MACOSX_DEPLOYMENT_TARGET)' -f '$(patsubst %/,%,$(dir $(patsubst %/,%,$(dir $(patsubst %/,%,$(dir $@))))))'
 
-ifdef DISABLE_NOTARIZATION
+ifeq ($(NOTARIZE),)
 $(OUT_DIR)/$(BUNDLE_NAME).app: $(TMP_DIR)/$(BUNDLE_NAME).app/Contents/_CodeSignature/CodeResources | $(OUT_DIR)
 	rm -Rf '$@'
 	cp -af '$(patsubst %/,%,$(dir $(patsubst %/,%,$(dir $(patsubst %/,%,$(dir $<))))))' '$@'
@@ -217,7 +243,7 @@ endif
 
 # Installer package that puts the app in /Applications. It is signed only when
 # INSTALLER_IDENTITY is set, and notarized only when it is signed and
-# notarization is enabled.
+# NOTARIZE=1.
 $(TMP_DIR)/pkgroot/$(BUNDLE_NAME).app: $(OUT_DIR)/$(BUNDLE_NAME).app
 	rm -Rf '$(TMP_DIR)/pkgroot'
 	mkdir -p '$(TMP_DIR)/pkgroot'
@@ -234,7 +260,7 @@ $(TMP_DIR)/component.pkg: $(TMP_DIR)/pkgroot/$(BUNDLE_NAME).app $(TMP_DIR)/compo
 
 $(PKG): $(TMP_DIR)/component.pkg | $(OUT_DIR)
 	productbuild --identifier '$(PKG_IDENTIFIER)' --version '$(VERSION)' --package '$<' $(if $(INSTALLER_IDENTITY),--sign '$(INSTALLER_IDENTITY)' --timestamp) '$@!'
-ifndef DISABLE_NOTARIZATION
+ifneq ($(NOTARIZE),)
 ifneq ($(INSTALLER_IDENTITY),)
 	'$(NOTARYTOOL)' submit -p '$(KEYCHAIN_PROFILE)' --wait '$@!'
 	'$(STAPLER)' staple '$@!'

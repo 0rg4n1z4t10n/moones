@@ -67,7 +67,7 @@ You haven't started MoonES as root.
 
 ### Building
 1. Replace [src/embedded.provisionprofile](src/embedded.provisionprofile) with your Provisioning Profile.
-2. Optionally, create [.env](.env) and define `DISABLE_NOTARIZATION` to disable notarization or `SIGNING_IDENTITY` to override the signing identity (`-` signs ad hoc without the entitlement).
+2. Optionally, create [.env](.env) and define `NOTARIZE=1` to notarize or `SIGNING_IDENTITY` to override the signing identity (`-` signs ad hoc without the entitlement).
 3. Run `make`, `make pkg` for an installer, or `make test` for the smoke tests.
 
 ### Releases

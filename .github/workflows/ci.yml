@@ -11,7 +11,7 @@ permissions:
 jobs:
   build:
     name: Build and test (arm64 + x86_64 under Rosetta)
-    runs-on: macos-26
+    runs-on: macos-15
     env:
       MAKE_VARS: LUAJIT_PREFIX=dep/luajit SIGNING_IDENTITY=-
     outputs:
@@ -22,8 +22,11 @@ jobs:
       - id: version
         run: echo "version=$(cat VERSION)" >> "$GITHUB_OUTPUT"
 
-      - name: Toolchain
+      - name: Select the newest Xcode
         run: |
+          ls -d /Applications/Xcode*.app
+          xcode=$(ls -d /Applications/Xcode_*.app | grep -Ev 'beta|Release_Candidate|_RC' | sort -V | tail -n 1)
+          sudo xcode-select -s "$xcode"
           sw_vers
           xcodebuild -version
           xcrun --show-sdk-path
@@ -44,6 +47,9 @@ jobs:
           otool -L out/MoonES.app/Contents/MacOS/MoonES
           codesign -dvv out/MoonES.app
           plutil -p out/MoonES.app/Contents/Info.plist
+
+      - name: Struct layout and enum values, C vs LuaJIT FFI
+        run: make $MAKE_VARS layout-test
 
       - name: Smoke tests (arm64)
         run: tests/smoke/run.sh out/MoonES.app/Contents/MacOS/MoonES dep/luajit/bin/luajit
@@ -87,6 +93,15 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
+
+      - name: Select the newest Xcode
+        run: |
+          xcode=$(ls -d /Applications/Xcode_*.app | grep -Ev 'beta|Release_Candidate|_RC' | sort -V | tail -n 1)
+          sudo xcode-select -s "$xcode"
+          xcodebuild -version
+
+      - name: Build and run the layout test natively on Intel
+        run: make LUAJIT_PREFIX=dep/luajit SIGNING_IDENTITY=- LUAJIT_ARCHES=x86_64 layout-test
 
       - uses: actions/download-artifact@v4
         with:
